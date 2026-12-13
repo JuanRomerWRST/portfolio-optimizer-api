@@ -1,191 +1,116 @@
 # Portfolio Optimizer API
 
-Servicio en Python que estima un portafolio óptimo a partir de retornos diarios y lo expone como API REST.
-
-Responde las dos preguntas de la prueba técnica: el servicio funcional (pregunta 1) y la arquitectura para llevarlo a producción (pregunta 2). El MVP calcula el portafolio de forma síncrona, sin base de datos ni frontend. La arquitectura de producción queda descrita como evolución de ese MVP.
-
-## Objetivo y alcance
-
-El cliente envía un CSV de retornos diarios, un riesgo máximo y un peso máximo por activo. El servicio devuelve el peso de cada ticker.
-
-El problema que se resuelve es maximizar el retorno esperado con tres restricciones: volatilidad anualizada acotada, peso de cada activo acotado y cartera plenamente invertida en largo.
+API REST en Python que estima un portafolio óptimo a partir de retornos diarios. Esta entrega cubre las dos preguntas de la prueba: desarrollo del servicio y propuesta de arquitectura para producción.
 
 ## Pregunta 1. Servicio de optimización
 
-### Stack
+### Tecnologías
 
-| Área | Tecnología | Motivo |
-| --- | --- | --- |
-| Lenguaje | Python 3.12 | Ecosistema numérico y financiero |
-| API | FastAPI | Contrato tipado, OpenAPI y carga de archivos |
-| Validación | Pydantic y validaciones explícitas | Parámetros y respuesta consistentes |
-| Datos | Pandas | Lectura del CSV y momentos muestrales |
-| Cálculo | NumPy | Vectores de pesos, retornos y covarianzas |
-| Optimización | SciPy `minimize`, método SLSQP | Restricciones de igualdad y desigualdad |
-| Servidor | Uvicorn | Servidor ASGI |
-| Pruebas | Pytest y HTTPX | Motor y endpoint |
-| Empaquetado | Docker | Misma imagen en local y en el despliegue |
-| MVP público | Render (runtime Docker) | URL pública con poca operación |
+| Tecnología | Uso |
+|---|---|
+| Python 3.12 | Lenguaje |
+| FastAPI + Uvicorn | API REST |
+| Pandas + NumPy | Lectura y cálculo financiero |
+| SciPy (SLSQP) | Optimización con restricciones |
+| Pytest + HTTPX | Pruebas |
+| Docker | Contenedor |
+| Render | Despliegue propuesto |
 
-### Método: media-varianza de Markowitz
+### Modelo de optimización: Markowitz
 
-Se maximiza el retorno esperado anualizado. El riesgo es la volatilidad anualizada del portafolio y entra como restricción, porque el enunciado define `risk_level` como nivel máximo permitido.
+Se utiliza el modelo de media-varianza de Markowitz para maximizar el retorno esperado anualizado, sujeto a un límite de volatilidad y restricciones de peso.
 
-Markowitz encaja en este problema por cuatro razones:
+Se eligió porque permite utilizar la media y covarianza de los retornos, expresar directamente las restricciones solicitadas y explicar matemáticamente el resultado. SciPy SLSQP permite resolver el problema con restricciones de igualdad y desigualdad.
 
-- El objetivo y el límite de riesgo se escriben directo con el retorno medio y la covarianza.
-- Admite, sin cambiar de modelo, la suma de pesos igual a 1 y el techo por activo.
-- La solución se puede comprobar: suma de pesos, signo, techo y volatilidad.
-- Con universos de cientos de activos, SLSQP resuelve el problema convexo en la misma petición.
-
-Black-Litterman quedaría para una versión con views de analistas, que esta API no recibe. CVaR quedaría si el límite de riesgo fuera una pérdida de cola y no una volatilidad. Esta versión se queda en media-varianza para resolver el contrato pedido con un modelo explicable.
-
-Cuando `risk_level` es holgado, el óptimo es un vértice del politopo de pesos: se llena `max_weight` en los activos de mayor retorno esperado y el residuo va al siguiente. Si ese vértice se pasa de riesgo, SLSQP busca el punto de mayor retorno sobre la frontera restringida, partiendo del portafolio de mínima varianza y de la proyección factible de ese vértice.
-
-La covarianza es la muestral de Pandas (divisor $T-1$). La anualización multiplica la media y la covarianza diarias por 252. Es la aproximación usual bajo retornos i.i.d.; no es la capitalización compuesta $(1+\mu)^{252}-1$.
-
-Markowitz es sensible a la media y a la covarianza muestrales. Con poco historial los pesos se concentran en el activo que salió mejor en la muestra. Esta implementación es la solución base de la prueba y no constituye una recomendación de inversión.
-
-### Definición de las entradas
-
-- Cada número del CSV es un retorno simple diario en decimal. `0.01` es 1% y `-0.02` es -2%. El archivo trae retornos, no precios.
-- `risk_level` es la volatilidad máxima anualizada, en decimal. `1.0` es 100% de volatilidad anualizada. Tiene que ser mayor que cero.
-- `max_weight` es el peso máximo de cada activo, en el intervalo `(0, 1]`.
-- El año bursátil tiene 252 días.
-- Para poder invertir el 100% hace falta que `número de activos * max_weight` sea al menos 1. Con `max_weight=0.15` el universo necesita al menos 7 columnas de activos.
+Primero se calcula el portafolio de mínima varianza. Si su volatilidad supera `risk_level`, no existe una solución factible y la API responde `422`.
 
 ### Fórmulas
 
-Retorno medio diario y retorno anualizado:
+Retorno medio diario y anualizado:
 
 $$
-\mu_i = \frac{1}{T}\sum_{t=1}^{T} r_{t,i}
+\mu_i = \frac{1}{T}\sum_{t=1}^{T}r_{t,i}
 $$
 
 $$
-\mu^{(annual)} = 252\mu
+\mu_{\mathrm{annual}} = 252\mu
 $$
 
 Covarianza diaria y anualizada:
 
 $$
-\Sigma = \operatorname{Cov}(R)
+\Sigma = \mathrm{Cov}(R)
 $$
 
 $$
-\Sigma^{(annual)} = 252\Sigma
+\Sigma_{\mathrm{annual}} = 252\Sigma
 $$
 
 Volatilidad anualizada del portafolio:
 
 $$
-\sigma_p = \sqrt{w^T \Sigma^{(annual)} w}
+\sigma_p = \sqrt{w^T\Sigma_{\mathrm{annual}}w}
 $$
 
-Problema de optimización:
+Objetivo:
 
 $$
-\begin{aligned}
-\max_w \quad & (\mu^{(annual)})^T w \\
-\text{s.a.} \quad & w^T \Sigma^{(annual)} w \leq \text{risk\_level}^2 \\
-& \sum_{i=1}^{n} w_i = 1 \\
-& 0 \leq w_i \leq \text{max\_weight}
-\end{aligned}
+\max_w \quad \mu_{\mathrm{annual}}^T w
 $$
 
-Antes de maximizar el retorno se resuelve la mínima varianza con las mismas restricciones de pesos. Si esa volatilidad mínima supera `risk_level`, la API responde `422`: no existe un portafolio factible. Una solución de SciPy solo se acepta si los pesos son finitos, suman 1, respetan el techo y la volatilidad queda dentro del límite, con tolerancias de `1e-6` en la suma y `1e-5` en la volatilidad. Al responder, los pesos se redondean a 6 decimales y se vuelve a comprobar la suma, el techo y el riesgo.
+Restricciones:
 
-### Formato del CSV
+$$
+w^T\Sigma_{\mathrm{annual}}w \leq risk\_level^2
+$$
 
-Cada columna es un ticker y la primera fila es el encabezado. Las filas son observaciones. Si existe una columna de fecha, se excluye del cálculo. Se reconocen los nombres `date`, `fecha`, `datetime`, `timestamp`, `dates`, `fechas`, `dia` y `día`. También se excluye la primera columna cuando sus valores son fechas, y una columna sin nombre cuando es un índice de fila.
+$$
+\sum_{i=1}^{n}w_i = 1
+$$
 
-Separadores admitidos: coma, punto y coma o tabulador. Con punto y coma se acepta el decimal con coma (`0,01`). Un valor con `%` se rechaza para no interpretar un 1% como un retorno de 100%.
+$$
+0 \leq w_i \leq max\_weight
+$$
 
-Se exigen al menos 2 observaciones, el mínimo para una covarianza muestral. Para un resultado estable conviene un historial bastante más largo. Se rechazan celdas vacías, texto, `NaN` e infinitos. Las fechas duplicadas y los tickers duplicados también se rechazan. El archivo se lee en memoria, con un tope de 5 MB y de 500 activos.
+Se utiliza una anualización de 252 días bursátiles. La covarianza es muestral. Los pesos deben sumar 1, ser no negativos, respetar el máximo por activo y cumplir el límite de volatilidad. Se aplican tolerancias numéricas y se validan nuevamente los pesos después del redondeo.
 
-Ejemplo abreviado de `examples/returns.csv`:
+### Parámetros de entrada
 
-```csv
-date,NVDA,AAPL,MSFT,GOOGL,AMZN,META,JPM,XOM
-2024-01-02,0.00525660,0.01838698,-0.02588076,-0.00952935,0.01023123,0.01419071,0.00716484,-0.00966699
-2024-01-03,-0.01087981,-0.00876857,-0.00409146,0.01000521,0.00532495,0.00156379,-0.01597973,-0.00149856
-```
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `file` | CSV | Retornos diarios; cada columna representa un ticker |
+| `risk_level` | float | Volatilidad anualizada máxima, expresada como decimal |
+| `max_weight` | float | Peso máximo por activo, entre 0 y 1 |
 
-El archivo de ejemplo tiene 252 sesiones y 8 tickers, así que `max_weight=0.15` es factible (`8 * 0.15 = 1.20`).
+**Supuestos y validaciones:**
+- Los retornos se reciben en decimal: `0.01` equivale a 1%.
+- Se requieren al menos 2 observaciones y suficientes activos para cumplir el peso máximo.
+- Se rechazan datos vacíos, no numéricos, infinitos, tickers duplicados y fechas duplicadas.
+- Se admiten separadores coma, punto y coma y tabulador.
+- Límites del archivo: 5 MB y 500 activos.
 
-### Arquitectura interna del MVP
+Ejemplo: con `max_weight=0.15` se necesitan al menos 7 activos para poder invertir el 100% del capital.
 
-Esta es la arquitectura implementada. La petición entra a FastAPI, el parser lee el CSV en memoria y Markowitz responde en la misma llamada. No hay cola, caché, base de datos ni API Gateway.
+### Arquitectura del MVP
+
+El MVP procesa la solicitud de forma síncrona: FastAPI recibe el CSV, el parser valida los datos y el motor Markowitz calcula los pesos. No requiere base de datos ni cola de trabajos.
 
 ```mermaid
 flowchart LR
-    cliente[Cliente] -->|POST multipart| api[FastAPI]
-    api --> parser[Parser CSV]
-    parser --> motor[Markowitz SLSQP]
-    motor --> api
-    api -->|JSON| cliente
+    A[Cliente] -->|POST multipart/form-data| B[FastAPI]
+    B --> C[Parser CSV]
+    C --> D[Markowitz + SLSQP]
+    D --> B
+    B -->|JSON| A
 ```
 
-```text
-app/
-├── main.py                          # aplicación, /health y errores de dominio
-├── api/routes/optimizer.py          # POST /optimize-portfolio
-├── services/portfolio_optimizer.py  # momentos, factibilidad y SLSQP
-├── utils/csv_parser.py              # CSV en memoria
-├── schemas/portfolio.py             # contrato de salida
-└── core/                            # constantes y excepciones
-tests/                               # motor, parser y API
-examples/returns.csv
-Dockerfile
-render.yaml
-```
+### API REST
 
-La matemática no importa FastAPI. La ruta lee el archivo, el parser devuelve un `DataFrame` y el servicio devuelve el diccionario de pesos.
+**`POST /optimize-portfolio`**
 
-### Contrato HTTP
+Content-Type: `multipart/form-data`
 
-`POST /optimize-portfolio`
-
-`Content-Type: multipart/form-data`
-
-| Campo | Tipo | Regla |
-| --- | --- | --- |
-| `file` | CSV | Retornos diarios con el ticker en el encabezado |
-| `risk_level` | float | Mayor que cero |
-| `max_weight` | float | En el intervalo `(0, 1]` |
-
-`GET /health` responde `{"status": "ok"}`. La documentación interactiva está en `/docs`.
-
-Códigos de error:
-
-| Código | Cuándo |
-| --- | --- |
-| 400 | Archivo vacío, ilegible, con fechas duplicadas, tickers duplicados o mayor de 5 MB |
-| 422 | Parámetros fuera de rango, datos no numéricos, universo imposible o riesgo inalcanzable |
-| 500 | Fallo no atribuible a la entrada. La respuesta no incluye el traceback |
-
-Cuerpo de error: `{"detail": "explicación del problema"}`.
-
-### Ejemplo verificado
-
-Con `examples/returns.csv`, `risk_level=1.0` y `max_weight=0.15`, el riesgo no limita la solución: la volatilidad del óptimo queda en 0.071622, por debajo de 1.0. El tope de peso sí limita. El resultado, calculado por el optimizador sobre ese archivo, es:
-
-```json
-{
-  "optimal_portfolio": {
-    "NVDA": 0.15,
-    "AAPL": 0.15,
-    "MSFT": 0.15,
-    "GOOGL": 0.15,
-    "AMZN": 0.15,
-    "META": 0.15,
-    "JPM": 0.1,
-    "XOM": 0.0
-  }
-}
-```
-
-Los ocho tickers de entrada están en la respuesta, incluido el peso cero. La suma es 1. El retorno esperado anualizado de esa cartera, con la misma convención de 252 días, es 0.100984.
+Ejemplo:
 
 ```bash
 curl -X POST "http://localhost:8000/optimize-portfolio" \
@@ -194,26 +119,38 @@ curl -X POST "http://localhost:8000/optimize-portfolio" \
   -F "max_weight=0.15"
 ```
 
-En PowerShell, si `curl` apunta al alias de `Invoke-WebRequest`, usa `curl.exe` con los mismos argumentos.
+Respuesta:
 
-Esa llamada se ejecutó contra Uvicorn en `http://127.0.0.1:8000`. `/health` respondió `{"status":"ok"}`, `/docs` respondió 200 y el POST devolvió el JSON de arriba.
-
-### Pruebas ejecutadas
-
-Entorno local: Python 3.12.16 y las versiones fijadas en `requirements.txt`.
-
-```text
-.\.venv\Scripts\python.exe -m pytest
-32 passed in 0.29s
+```json
+{
+  "optimal_portfolio": {
+    "NVDA": 0.15,
+    "AAPL": 0.15,
+    "MSFT": 0.15
+  }
+}
 ```
 
-Cubren suma de pesos, pesos no negativos, techo `max_weight`, volatilidad dentro de `risk_level`, tickers de entrada completos, universo que no puede sumar 1, `NaN` e infinitos, muestra demasiado corta, riesgo mínimo por encima del límite, series duplicadas (covarianza singular), el caso de dos activos contra una grilla y el caso de tres activos contra carteras aleatorias factibles. En la API: petición válida, archivo ausente, parámetros inválidos, CSV vacío o malformado, archivo demasiado grande, `/health` y `/docs`.
+Los pesos anteriores son ilustrativos; la respuesta real depende del CSV recibido.
 
-Los datos de prueba son sintéticos y deterministas.
+**Endpoints auxiliares**
+- `GET /health`: estado del servicio.
+- `GET /docs`: documentación interactiva.
 
-### Instalación y ejecución
+**Códigos de respuesta**
+- `400`: archivo vacío, ilegible o que supera el tamaño permitido.
+- `422`: parámetros inválidos, datos incorrectos o problema de optimización no factible.
+- `500`: error inesperado.
 
-Linux o macOS:
+### Pruebas y ejecución
+
+Las pruebas reportadas cubren restricciones de pesos y riesgo, datos inválidos, universos infactibles, endpoint, health check y documentación.
+
+```text
+32 passed
+```
+
+Ejecutar localmente:
 
 ```bash
 python -m venv .venv
@@ -222,7 +159,7 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-Windows PowerShell:
+En Windows PowerShell:
 
 ```powershell
 py -3.12 -m venv .venv
@@ -231,169 +168,130 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-En esta máquina el intérprete 3.12 se instaló con `uv` y el entorno quedó en `.venv`. El servicio escucha en el puerto 8000 salvo que se defina `PORT` al arrancar el contenedor.
-
-### Docker
-
-La imagen usa `python:3.12-slim`, instala `requirements.txt`, copia `app/`, escucha en `0.0.0.0` y toma el puerto de `PORT` (8000 si no existe). El proceso corre con un usuario sin privilegios.
+Docker:
 
 ```bash
 docker build -t portfolio-optimizer .
 docker run --rm -p 8000:8000 portfolio-optimizer
 ```
 
-Estado de la verificación: en esta máquina `docker` no está instalado, así que la imagen no se construyó aquí. El `Dockerfile` queda listo para ese comando.
+### Despliegue
+
+Se incluye configuración para desplegar el contenedor en Render.
+
+- **URL pública:** agregar cuando el despliegue esté realizado y verificado.
+- **Health check:** `/health`
+- **Documentación:** `/docs`
+
+El despliegue debe validarse con una solicitud real antes de marcarlo como disponible.
+
+---
 
 ## Pregunta 2. Arquitectura para producción
 
-Esta sección es una propuesta. No describe servicios que el repositorio ya ejecute. El sistema que sí está implementado es el de la pregunta 1: `POST /optimize-portfolio` y `GET /health`, con el cálculo de Markowitz en la misma petición. API Gateway, SQS, DynamoDB, Redis, S3 y ECS Fargate quedan para una etapa posterior.
+El MVP es una API síncrona. Para producción se propone evolucionar hacia una arquitectura desacoplada en AWS, donde la API y los procesos de optimización puedan escalar de manera independiente.
+
+### Diagrama propuesto
 
 ```mermaid
-flowchart LR
-
-    subgraph CLIENT["1. CLIENTES Y ENTRADA"]
-        direction TB
-        USER["Clientes / Frontend"]
-        FRONT["Next.js<br/>Portal opcional"]
-        APIGW["Amazon API Gateway"]
+flowchart TB
+    subgraph ENTRY["Entrada"]
+        CLIENT["Clientes / Frontend opcional"]
+        APIGW["API Gateway"]
         ALB["Application Load Balancer"]
-        USER --> FRONT
-        FRONT --> APIGW
-        APIGW --> ALB
+        CLIENT --> APIGW --> ALB
     end
 
-    subgraph COMPUTE["2. PROCESAMIENTO"]
-        direction TB
-        API["Amazon ECS Fargate<br/>FastAPI"]
-        QUEUE["Amazon SQS<br/>Cola de trabajos"]
-        WORKER["Amazon ECS Fargate<br/>Optimization Workers"]
-        ENGINE["Markowitz Engine<br/>NumPy + SciPy"]
-
+    subgraph COMPUTE["Procesamiento"]
+        API["FastAPI - ECS Fargate"]
+        SQS["Amazon SQS"]
+        WORKER["Workers - ECS Fargate"]
+        ENGINE["Motor Markowitz"]
         ALB --> API
         API --> ENGINE
-        API --> QUEUE
-        QUEUE --> WORKER
-        WORKER --> ENGINE
+        API --> SQS --> WORKER --> ENGINE
     end
 
-    subgraph DATA["3. ALMACENAMIENTO Y CACHE"]
-        direction TB
-        S3[("Amazon S3<br/>CSV y archivos")]
-        REDIS[("ElastiCache Redis<br/>Cache")]
-        DB[("DynamoDB<br/>Estado y resultados")]
-
+    subgraph DATA["Datos"]
+        S3[("Amazon S3<br/>Archivos CSV")]
+        DB[("DynamoDB<br/>Estados y resultados")]
+        REDIS[("ElastiCache Redis<br/>Caché opcional")]
         API --> S3
-        API <--> REDIS
         WORKER --> S3
         WORKER --> DB
         API <--> DB
+        API <--> REDIS
     end
 
-    subgraph OBS["4. OBSERVABILIDAD Y SEGURIDAD"]
-        direction TB
-        CW["Amazon CloudWatch<br/>Logs, métricas y alertas"]
-        IAM["AWS IAM<br/>Control de acceso"]
-        SM["Secrets Manager<br/>Gestión de secretos"]
+    subgraph OPS["Operación"]
+        CW["CloudWatch"]
+        IAM["IAM"]
+        SM["Secrets Manager"]
     end
-
     API -.-> CW
     WORKER -.-> CW
     IAM -.-> API
     SM -.-> API
 
-    subgraph CICD["5. CI/CD E INFRAESTRUCTURA"]
-        direction TB
-        GH["GitHub Repository"]
-        ACTIONS["GitHub Actions<br/>Tests + Build"]
-        ECR[("Amazon ECR<br/>Container Registry")]
-        DEPLOY["ECS Deployment"]
-
-        GH --> ACTIONS
-        ACTIONS --> ECR
-        ECR --> DEPLOY
-        DEPLOY -.-> API
-        DEPLOY -.-> WORKER
+    subgraph CICD["CI/CD"]
+        GH["GitHub"]
+        ACTIONS["GitHub Actions"]
+        ECR[("Amazon ECR")]
+        ECS["Despliegue ECS"]
+        GH --> ACTIONS --> ECR --> ECS
+        ECS -.-> API
+        ECS -.-> WORKER
     end
-
-    classDef client fill:#1e3a5f,stroke:#60a5fa,color:#fff
-    classDef compute fill:#164e3b,stroke:#34d399,color:#fff
-    classDef storage fill:#713f12,stroke:#fbbf24,color:#fff
-    classDef ops fill:#4c1d95,stroke:#a78bfa,color:#fff
-    classDef cicd fill:#374151,stroke:#9ca3af,color:#fff
-
-    class USER,FRONT,APIGW,ALB client
-    class API,QUEUE,WORKER,ENGINE compute
-    class S3,REDIS,DB storage
-    class CW,IAM,SM ops
-    class GH,ACTIONS,ECR,DEPLOY cicd
 ```
 
-Leyenda:
+### Componentes principales
 
-| Trazo | Significado |
-| --- | --- |
-| Línea continua | Camino de la petición y de los datos |
-| Línea discontinua | Observabilidad, permisos, secretos y despliegue. No es el camino de la solicitud |
+| Componente | Responsabilidad |
+|---|---|
+| API Gateway + ALB | Entrada, políticas y distribución del tráfico |
+| ECS Fargate | Ejecutar API y workers en contenedores |
+| SQS | Gestionar trabajos asíncronos |
+| S3 | Almacenar archivos CSV |
+| DynamoDB | Guardar estado y resultados por `job_id` |
+| ElastiCache Redis | Caché opcional de cálculos frecuentes |
+| ECR + GitHub Actions | Construcción, registro y despliegue de imágenes |
+| CloudWatch | Logs, métricas y alertas |
+| IAM + Secrets Manager | Permisos y gestión segura de secretos |
+| Next.js (opcional) | Portal para cargar archivos y consultar resultados |
 
-El color agrupa la capa: azul la entrada, verde el procesamiento, ámbar el almacenamiento, violeta la observabilidad y la seguridad, gris el CI/CD.
+### Flujo asíncrono
 
-### Arquitectura y flujo de procesamiento
+1. El cliente envía el CSV a FastAPI.
+2. La API almacena el archivo en S3 y crea un `job_id`.
+3. El trabajo se publica en SQS.
+4. Un worker ejecuta la optimización.
+5. El resultado y el estado se guardan en DynamoDB.
+6. El cliente consulta el resultado mediante `GET /jobs/{job_id}`.
 
-La arquitectura propuesta sigue un enfoque modular basado en contenedores y servicios administrados de AWS.
+Este flujo permite atender solicitudes sin mantener abierta una conexión mientras se ejecuta el cálculo. El endpoint de consulta y el procesamiento asíncrono son parte de la arquitectura propuesta, no del MVP actual.
 
-La capa de entrada utilizaría Amazon API Gateway y un Application Load Balancer para gestionar el acceso y distribuir las solicitudes hacia los servicios desplegados en ECS Fargate.
+### Escalabilidad y decisiones técnicas
 
-La capa de procesamiento estaría compuesta por una API en FastAPI y por workers independientes. Ambos ejecutarían el mismo modelo Markowitz con NumPy y SciPy. La API atendería las optimizaciones cortas en la misma petición, como hace el MVP. Los workers atenderían las que no deban dejar una conexión HTTP abierta.
+- **Escalabilidad independiente:** API y workers pueden aumentar o reducir sus tareas según la demanda y la profundidad de SQS.
+- **Seguridad:** autenticación de clientes, cuotas, límites de carga, cifrado, IAM de mínimo privilegio y secretos fuera del repositorio.
+- **Observabilidad:** CloudWatch centraliza logs, métricas de latencia, errores y duración de las optimizaciones.
+- **CI/CD:** GitHub Actions ejecuta pruebas, construye la imagen Docker, la publica en ECR y despliega en ECS.
+- **Orquestación:** se propone ECS Fargate en lugar de Kubernetes para reducir la carga operativa. EKS podría evaluarse si la plataforma crece y requiere capacidades avanzadas de Kubernetes.
 
-Amazon SQS entraría solo cuando el procesamiento sea asíncrono. Amazon S3 guardaría los CSV. DynamoDB persistiría `job_id`, el estado y el resultado de cada ejecución. ElastiCache for Redis cachearía resultados cuya clave se arme con los parámetros y con los datos de entrada, para no repetir un cálculo equivalente.
+### Estado: implementado vs. propuesto
 
-La observabilidad se centralizaría en Amazon CloudWatch, con IAM para los permisos y Secrets Manager para las credenciales.
+| Implementado en el MVP | Propuesto para producción |
+|---|---|
+| FastAPI y motor Markowitz | API Gateway y ALB |
+| Endpoint síncrono | SQS y workers asíncronos |
+| Validación de CSV | S3 y DynamoDB |
+| Pruebas automatizadas | Redis y escalado independiente |
+| Dockerfile y configuración de despliegue | ECS Fargate, ECR y observabilidad AWS |
 
-GitHub Actions automatizaría las pruebas, la construcción de la imagen, la publicación en Amazon ECR y el despliegue en ECS Fargate. Hoy el repositorio solo tiene el workflow de `pytest`. La imagen en ECR y el despliegue en ECS forman parte de esta propuesta.
+## Limitaciones y mejoras futuras
 
-Así la API y los workers podrían escalar por separado, con un costo acotado al uso, sin meter Kubernetes en la primera etapa de producción. EKS compensa cuando hay muchos servicios y un equipo que ya lo opera. Aquí la unidad de despliegue sigue siendo un contenedor stateless.
-
-| Componente | Uso propuesto | En este repositorio |
-| --- | --- | --- |
-| API Gateway | Entrada, cuotas y control de acceso | No está implementado |
-| SQS | Cola solo para el procesamiento asíncrono | No está implementado |
-| DynamoDB | Guardar `job_id`, estado y resultado para consultar la optimización | No está implementado |
-| Redis | Cachear el resultado con una clave derivada de los parámetros y del CSV | No está implementado |
-| S3 | Guardar el CSV de forma temporal | No está implementado |
-| GitHub Actions | Pruebas en cada push | Implementado. La publicación de la imagen queda propuesta |
-
-### Flujo asíncrono propuesto
-
-1. El cliente envía el CSV.
-2. FastAPI lo almacena en S3.
-3. Se crea un `job_id` y se envía el trabajo a SQS.
-4. Un worker consume el trabajo y ejecuta Markowitz.
-5. El resultado se almacena en DynamoDB.
-6. El cliente consulta `GET /jobs/{job_id}` para recuperar el resultado.
-
-Ese `GET` no existe en la API actual. El flujo sirve para que la API no mantenga una conexión HTTP abierta mientras corre una optimización pesada. El endpoint implementado sigue siendo `POST /optimize-portfolio`, que responde en la misma petición.
-
-## Limitaciones
-
-- El resultado depende de la media y la covarianza muestrales. No hay shrinkage, Black-Litterman ni vistas externas.
-- La anualización por 252 asume retornos i.i.d. y no compone el retorno.
-- Solo hay posiciones largas y la cartera suma 1. No hay liquidez, lotes, costes ni cardinalidad.
-- La petición es síncrona. Un universo cercano al tope de 500 activos puede tardar más de lo cómodo para un proxy HTTP.
-- No hay autenticación, persistencia ni cuotas: cualquiera que alcance la URL puede llamar al servicio.
-- La imagen Docker está definida y no fue construida en este entorno.
-
-## Mejoras siguientes
-
-- Shrinkage de la covarianza o un objetivo de máximo Sharpe si el producto deja de pedir “máximo retorno bajo un techo de riesgo”.
-- CVaR cuando el riesgo que importa es la cola.
-- Trabajos asíncronos, tal como están descritos en la arquitectura de producción.
-- Intervalos de confianza de los pesos y un aviso cuando el historial es corto.
-- Pruebas de carga sobre el contenedor ya publicado.
-
-## Ramas
-
-`main` es producción, `dev` integra el trabajo y `feat/markowitz-optimizer` contiene los commits de esta entrega. El historial de la feature separa la base, el parser, el motor, el endpoint, la imagen, la integración continua y esta documentación.
-
-## Licencia
-
-MIT. Ver [LICENSE](LICENSE).
+- La calidad del resultado depende de las estimaciones históricas de retorno y covarianza.
+- No se modelan posiciones cortas, costos de transacción, liquidez ni restricciones por sector.
+- Se pueden evaluar shrinkage de covarianza, Black-Litterman o CVaR según las necesidades del producto.
+- Para universos grandes o cálculos prolongados, se recomienda procesamiento asíncrono y pruebas de carga.
+- Antes de producción se deben incorporar autenticación, cuotas, auditoría y políticas de retención de archivos.
