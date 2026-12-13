@@ -2,6 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app import __version__
+from app.api.routes.optimizer import router
 from app.core.exceptions import PortfolioError
 
 app = FastAPI(
@@ -12,6 +13,8 @@ app = FastAPI(
         "de volatilidad anualizada y a un peso máximo por activo (Markowitz)."
     ),
 )
+
+app.include_router(router)
 
 
 @app.get("/health", tags=["sistema"])
