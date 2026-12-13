@@ -240,29 +240,7 @@ docker build -t portfolio-optimizer .
 docker run --rm -p 8000:8000 portfolio-optimizer
 ```
 
-Estado de la verificación: en esta máquina `docker` no está instalado, así que la imagen no se construyó aquí. El `Dockerfile` queda listo para ese comando y para Render.
-
-### Despliegue del MVP
-
-Estado: **pendiente de verificación**. No hay una URL pública en este README porque el despliegue no se ejecutó desde este entorno: no está la CLI de Docker, no está `gh` y no hay credenciales de Render en el proyecto. Inventar la URL incumpliría la prueba.
-
-Cuando el repositorio esté en GitHub, el alta en Render es:
-
-1. New → Blueprint, o New → Web Service, apuntando a este repositorio.
-2. Runtime: Docker. El archivo `render.yaml` ya declara el servicio web y el health check `/health`.
-3. Render inyecta `PORT`. El contenedor ya lo respeta.
-4. Al terminar, comprobar `GET /health`, abrir `/docs` y repetir el `curl` de ejemplo contra la URL real.
-5. Sustituir este apartado por la URL que haya respondido.
-
-`render.yaml`:
-
-```yaml
-services:
-  - type: web
-    name: portfolio-optimizer-api
-    runtime: docker
-    healthCheckPath: /health
-```
+Estado de la verificación: en esta máquina `docker` no está instalado, así que la imagen no se construyó aquí. El `Dockerfile` queda listo para ese comando.
 
 ## Pregunta 2. Arquitectura para producción
 
