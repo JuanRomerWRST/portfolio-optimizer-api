@@ -248,33 +248,82 @@ El MVP es una imagen Docker con una API síncrona. En producción el mismo conte
 
 ```mermaid
 flowchart TB
-    subgraph entrada [Entrada]
-        web[Next.js opcional]
-        gw[API Gateway]
-        alb[Application Load Balancer]
+
+    subgraph CLIENT["1. CLIENTES Y ENTRADA"]
+        direction LR
+        USER["Clientes / Frontend"]
+        FRONT["Next.js<br/>Portal opcional"]
+        APIGW["Amazon API Gateway"]
+        ALB["Application Load Balancer"]
+        USER --> FRONT
+        FRONT --> APIGW
+        APIGW --> ALB
     end
-    subgraph calculo [Cálculo]
-        api[ECS Fargate: FastAPI]
-        sqs[SQS]
-        worker[ECS Fargate: workers]
+
+    subgraph COMPUTE["2. PROCESAMIENTO"]
+        direction LR
+        API["Amazon ECS Fargate<br/>FastAPI"]
+        QUEUE["Amazon SQS<br/>Cola de trabajos"]
+        WORKER["Amazon ECS Fargate<br/>Optimization Workers"]
+        ENGINE["Markowitz Engine<br/>NumPy + SciPy"]
+
+        ALB --> API
+        API --> ENGINE
+        API --> QUEUE
+        QUEUE --> WORKER
+        WORKER --> ENGINE
     end
-    subgraph datos [Datos y control]
-        s3[S3]
-        redis[ElastiCache]
-        logs[CloudWatch]
-        ecr[ECR]
-        gh[GitHub Actions]
+
+    subgraph DATA["3. ALMACENAMIENTO Y CACHE"]
+        direction LR
+        S3[("Amazon S3<br/>CSV y archivos")]
+        REDIS[("ElastiCache Redis<br/>Cache")]
+        DB[("DynamoDB<br/>Estado y resultados")]
+
+        API --> S3
+        API <--> REDIS
+        WORKER --> S3
+        WORKER --> DB
+        API <--> DB
     end
-    web --> gw
-    gw --> alb --> api
-    api --> s3
-    api --> redis
-    api --> sqs --> worker
-    worker --> s3
-    api --> logs
-    worker --> logs
-    gh --> ecr --> api
-    ecr --> worker
+
+    subgraph OBS["4. OBSERVABILIDAD Y SEGURIDAD"]
+        direction LR
+        CW["Amazon CloudWatch<br/>Logs, métricas y alertas"]
+        IAM["AWS IAM<br/>Control de acceso"]
+        SM["Secrets Manager<br/>Gestión de secretos"]
+    end
+
+    API -.-> CW
+    WORKER -.-> CW
+    IAM -.-> API
+    SM -.-> API
+
+    subgraph CICD["5. CI/CD E INFRAESTRUCTURA"]
+        direction LR
+        GH["GitHub Repository"]
+        ACTIONS["GitHub Actions<br/>Tests + Build"]
+        ECR[("Amazon ECR<br/>Container Registry")]
+        DEPLOY["ECS Deployment"]
+
+        GH --> ACTIONS
+        ACTIONS --> ECR
+        ECR --> DEPLOY
+        DEPLOY -.-> API
+        DEPLOY -.-> WORKER
+    end
+
+    classDef client fill:#1e3a5f,stroke:#60a5fa,color:#fff
+    classDef compute fill:#164e3b,stroke:#34d399,color:#fff
+    classDef storage fill:#713f12,stroke:#fbbf24,color:#fff
+    classDef ops fill:#4c1d95,stroke:#a78bfa,color:#fff
+    classDef cicd fill:#374151,stroke:#9ca3af,color:#fff
+
+    class USER,FRONT,APIGW,ALB client
+    class API,QUEUE,WORKER,ENGINE compute
+    class S3,REDIS,DB storage
+    class CW,IAM,SM ops
+    class GH,ACTIONS,ECR,DEPLOY cicd
 ```
 
 | Capa | Tecnología | Responsabilidad |
@@ -286,6 +335,7 @@ flowchart TB
 | Trabajos largos | Amazon SQS y workers en Fargate | Separa las optimizaciones pesadas de la petición HTTP |
 | Archivos | Amazon S3 | CSV temporal, con cifrado y caducidad |
 | Caché | ElastiCache for Redis | Reutiliza un resultado cuando la entrada es equivalente |
+| Estado | Amazon DynamoDB | Guarda el estado del trabajo asíncrono y el resultado para consultarlo después |
 | Identidad | IAM y Secrets Manager | Permisos mínimos y secretos fuera del repositorio |
 | Observabilidad | CloudWatch | Logs, latencia, errores, duración del solver y alarmas |
 | CI/CD | GitHub Actions | Pruebas, imagen y despliegue |
@@ -298,7 +348,7 @@ Flujo:
 3. El balanceador entrega la petición a una tarea FastAPI.
 4. FastAPI valida parámetros y CSV. Si el archivo debe conservarse, va a S3 con vida corta y acceso restringido.
 5. Una optimización del tamaño de esta prueba se responde en la misma petición.
-6. Un universo grande se publica en SQS y lo procesa un worker. El cliente consulta el resultado con el identificador de la solicitud.
+6. Un universo grande se publica en SQS y lo procesa un worker. DynamoDB guarda el estado y el resultado para que el cliente los consulte con el identificador de la solicitud.
 7. CloudWatch recoge logs y métricas. GitHub Actions corre las pruebas, publica la imagen en ECR y actualiza el servicio.
 
 Decisiones:
@@ -307,6 +357,7 @@ Decisiones:
 - **SQS** desacopla la recepción del cálculo largo y permite reintentos sin perder la petición.
 - **S3** guarda archivos grandes con cifrado y una regla de borrado. El MVP, de hecho, no necesita disco.
 - **Redis** evita repetir un mismo CSV y los mismos parámetros. La clave tiene que incluir la versión del algoritmo para no servir un resultado viejo.
+- **DynamoDB** guarda el estado de los trabajos asíncronos y el portafolio resultante, sin administrar un servidor de bases de datos.
 - **CloudWatch** concentra logs, la latencia de `/optimize-portfolio`, la tasa de `422` y el tiempo de SLSQP.
 - **IAM y Secrets Manager** evitan llaves dentro de la imagen. La tarea solo puede escribir en su prefijo de S3 y consumir su cola.
 - **GitHub Actions y ECR** son el camino desde el `pytest` de este repositorio hasta la imagen que corre en Fargate. El workflow `.github/workflows/test.yml` ya ejecuta las pruebas en cada push; el paso de publicar la imagen se agrega al salir de la cuenta de AWS.
