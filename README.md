@@ -42,7 +42,7 @@ Black-Litterman quedaría para una versión con views de analistas, que esta API
 
 Cuando `risk_level` es holgado, el óptimo es un vértice del politopo de pesos: se llena `max_weight` en los activos de mayor retorno esperado y el residuo va al siguiente. Si ese vértice se pasa de riesgo, SLSQP busca el punto de mayor retorno sobre la frontera restringida, partiendo del portafolio de mínima varianza y de la proyección factible de ese vértice.
 
-La covarianza es la muestral de Pandas (divisor \(T-1\)). La anualización multiplica la media y la covarianza diarias por 252. Es la aproximación usual bajo retornos i.i.d.; no es la capitalización compuesta \((1+\mu)^{252}-1\).
+La covarianza es la muestral de Pandas (divisor $T-1$). La anualización multiplica la media y la covarianza diarias por 252. Es la aproximación usual bajo retornos i.i.d.; no es la capitalización compuesta $(1+\mu)^{252}-1$.
 
 Markowitz es sensible a la media y a la covarianza muestrales. Con poco historial los pesos se concentran en el activo que salió mejor en la muestra. Esta implementación es la solución base de la prueba y no constituye una recomendación de inversión.
 
@@ -58,36 +58,40 @@ Markowitz es sensible a la media y a la covarianza muestrales. Con poco historia
 
 Retorno medio diario y retorno anualizado:
 
-\[
+$$
 \mu_i = \frac{1}{T}\sum_{t=1}^{T} r_{t,i}
-\qquad
-\mu^{annual} = 252\,\mu
-\]
+$$
+
+$$
+\mu^{(annual)} = 252\mu
+$$
 
 Covarianza diaria y anualizada:
 
-\[
-\Sigma = \mathrm{Cov}(R)
-\qquad
-\Sigma^{annual} = 252\,\Sigma
-\]
+$$
+\Sigma = \operatorname{Cov}(R)
+$$
+
+$$
+\Sigma^{(annual)} = 252\Sigma
+$$
 
 Volatilidad anualizada del portafolio:
 
-\[
-\sigma_p = \sqrt{w^\top \Sigma^{annual} w}
-\]
+$$
+\sigma_p = \sqrt{w^T \Sigma^{(annual)} w}
+$$
 
-Problema:
+Problema de optimización:
 
-\[
+$$
 \begin{aligned}
-\max_w \quad & (\mu^{annual})^\top w \\
-\text{s.a.} \quad & w^\top \Sigma^{annual} w \le \texttt{risk\_level}^2 \\
-& \sum_i w_i = 1 \\
-& 0 \le w_i \le \texttt{max\_weight}
+\max_w \quad & (\mu^{(annual)})^T w \\
+\text{s.a.} \quad & w^T \Sigma^{(annual)} w \leq \text{risk\_level}^2 \\
+& \sum_{i=1}^{n} w_i = 1 \\
+& 0 \leq w_i \leq \text{max\_weight}
 \end{aligned}
-\]
+$$
 
 Antes de maximizar el retorno se resuelve la mínima varianza con las mismas restricciones de pesos. Si esa volatilidad mínima supera `risk_level`, la API responde `422`: no existe un portafolio factible. Una solución de SciPy solo se acepta si los pesos son finitos, suman 1, respetan el techo y la volatilidad queda dentro del límite, con tolerancias de `1e-6` en la suma y `1e-5` en la volatilidad. Al responder, los pesos se redondean a 6 decimales y se vuelve a comprobar la suma, el techo y el riesgo.
 
