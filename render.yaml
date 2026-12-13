@@ -1,0 +1,5 @@
+services:
+  - type: web
+    name: portfolio-optimizer-api
+    runtime: docker
+    healthCheckPath: /health
