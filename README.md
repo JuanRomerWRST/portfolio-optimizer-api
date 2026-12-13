@@ -115,6 +115,8 @@ El archivo de ejemplo tiene 252 sesiones y 8 tickers, así que `max_weight=0.15`
 
 ### Arquitectura interna del MVP
 
+Esta es la arquitectura implementada. La petición entra a FastAPI, el parser lee el CSV en memoria y Markowitz responde en la misma llamada. No hay cola, caché, base de datos ni API Gateway.
+
 ```mermaid
 flowchart LR
     cliente[Cliente] -->|POST multipart| api[FastAPI]
@@ -244,13 +246,13 @@ Estado de la verificación: en esta máquina `docker` no está instalado, así q
 
 ## Pregunta 2. Arquitectura para producción
 
-El MVP es una imagen Docker con una API síncrona. En producción el mismo contenedor pasa a ECS Fargate y se le agregan entrada, cola, archivos, observabilidad y despliegue automatizado. Kubernetes no hace falta para llegar a ese punto.
+Esta sección es una propuesta. No describe servicios que el repositorio ya ejecute. El sistema que sí está implementado es el de la pregunta 1: `POST /optimize-portfolio` y `GET /health`, con el cálculo de Markowitz en la misma petición. API Gateway, SQS, DynamoDB, Redis, S3 y ECS Fargate quedan para una etapa posterior.
 
 ```mermaid
-flowchart TB
+flowchart LR
 
     subgraph CLIENT["1. CLIENTES Y ENTRADA"]
-        direction LR
+        direction TB
         USER["Clientes / Frontend"]
         FRONT["Next.js<br/>Portal opcional"]
         APIGW["Amazon API Gateway"]
@@ -261,7 +263,7 @@ flowchart TB
     end
 
     subgraph COMPUTE["2. PROCESAMIENTO"]
-        direction LR
+        direction TB
         API["Amazon ECS Fargate<br/>FastAPI"]
         QUEUE["Amazon SQS<br/>Cola de trabajos"]
         WORKER["Amazon ECS Fargate<br/>Optimization Workers"]
@@ -275,7 +277,7 @@ flowchart TB
     end
 
     subgraph DATA["3. ALMACENAMIENTO Y CACHE"]
-        direction LR
+        direction TB
         S3[("Amazon S3<br/>CSV y archivos")]
         REDIS[("ElastiCache Redis<br/>Cache")]
         DB[("DynamoDB<br/>Estado y resultados")]
@@ -288,7 +290,7 @@ flowchart TB
     end
 
     subgraph OBS["4. OBSERVABILIDAD Y SEGURIDAD"]
-        direction LR
+        direction TB
         CW["Amazon CloudWatch<br/>Logs, métricas y alertas"]
         IAM["AWS IAM<br/>Control de acceso"]
         SM["Secrets Manager<br/>Gestión de secretos"]
@@ -300,7 +302,7 @@ flowchart TB
     SM -.-> API
 
     subgraph CICD["5. CI/CD E INFRAESTRUCTURA"]
-        direction LR
+        direction TB
         GH["GitHub Repository"]
         ACTIONS["GitHub Actions<br/>Tests + Build"]
         ECR[("Amazon ECR<br/>Container Registry")]
@@ -326,50 +328,50 @@ flowchart TB
     class GH,ACTIONS,ECR,DEPLOY cicd
 ```
 
-| Capa | Tecnología | Responsabilidad |
+Leyenda:
+
+| Trazo | Significado |
+| --- | --- |
+| Línea continua | Camino de la petición y de los datos |
+| Línea discontinua | Observabilidad, permisos, secretos y despliegue. No es el camino de la solicitud |
+
+El color agrupa la capa: azul la entrada, verde el procesamiento, ámbar el almacenamiento, violeta la observabilidad y la seguridad, gris el CI/CD.
+
+### Arquitectura y flujo de procesamiento
+
+La arquitectura propuesta sigue un enfoque modular basado en contenedores y servicios administrados de AWS.
+
+La capa de entrada utilizaría Amazon API Gateway y un Application Load Balancer para gestionar el acceso y distribuir las solicitudes hacia los servicios desplegados en ECS Fargate.
+
+La capa de procesamiento estaría compuesta por una API en FastAPI y por workers independientes. Ambos ejecutarían el mismo modelo Markowitz con NumPy y SciPy. La API atendería las optimizaciones cortas en la misma petición, como hace el MVP. Los workers atenderían las que no deban dejar una conexión HTTP abierta.
+
+Amazon SQS entraría solo cuando el procesamiento sea asíncrono. Amazon S3 guardaría los CSV. DynamoDB persistiría `job_id`, el estado y el resultado de cada ejecución. ElastiCache for Redis cachearía resultados cuya clave se arme con los parámetros y con los datos de entrada, para no repetir un cálculo equivalente.
+
+La observabilidad se centralizaría en Amazon CloudWatch, con IAM para los permisos y Secrets Manager para las credenciales.
+
+GitHub Actions automatizaría las pruebas, la construcción de la imagen, la publicación en Amazon ECR y el despliegue en ECS Fargate. Hoy el repositorio solo tiene el workflow de `pytest`. La imagen en ECR y el despliegue en ECS forman parte de esta propuesta.
+
+Así la API y los workers podrían escalar por separado, con un costo acotado al uso, sin meter Kubernetes en la primera etapa de producción. EKS compensa cuando hay muchos servicios y un equipo que ya lo opera. Aquí la unidad de despliegue sigue siendo un contenedor stateless.
+
+| Componente | Uso propuesto | En este repositorio |
 | --- | --- | --- |
-| Entrada | Amazon API Gateway | Exposición, autenticación, cuotas y rate limiting |
-| Balanceo | Application Load Balancer | Reparte el tráfico entre tareas de la API |
-| API | FastAPI en ECS Fargate | Valida la petición y resuelve las optimizaciones cortas |
-| Imágenes | Docker y Amazon ECR | Construye y versiona el artefacto |
-| Trabajos largos | Amazon SQS y workers en Fargate | Separa las optimizaciones pesadas de la petición HTTP |
-| Archivos | Amazon S3 | CSV temporal, con cifrado y caducidad |
-| Caché | ElastiCache for Redis | Reutiliza un resultado cuando la entrada es equivalente |
-| Estado | Amazon DynamoDB | Guarda el estado del trabajo asíncrono y el resultado para consultarlo después |
-| Identidad | IAM y Secrets Manager | Permisos mínimos y secretos fuera del repositorio |
-| Observabilidad | CloudWatch | Logs, latencia, errores, duración del solver y alarmas |
-| CI/CD | GitHub Actions | Pruebas, imagen y despliegue |
-| Frontend opcional | Next.js | Carga de CSV y visualización. Sin lógica financiera propia |
+| API Gateway | Entrada, cuotas y control de acceso | No está implementado |
+| SQS | Cola solo para el procesamiento asíncrono | No está implementado |
+| DynamoDB | Guardar `job_id`, estado y resultado para consultar la optimización | No está implementado |
+| Redis | Cachear el resultado con una clave derivada de los parámetros y del CSV | No está implementado |
+| S3 | Guardar el CSV de forma temporal | No está implementado |
+| GitHub Actions | Pruebas en cada push | Implementado. La publicación de la imagen queda propuesta |
 
-Flujo:
+### Flujo asíncrono propuesto
 
-1. El cliente llama a la API o usa el frontend.
-2. API Gateway aplica identidad, cuota y límite de tamaño.
-3. El balanceador entrega la petición a una tarea FastAPI.
-4. FastAPI valida parámetros y CSV. Si el archivo debe conservarse, va a S3 con vida corta y acceso restringido.
-5. Una optimización del tamaño de esta prueba se responde en la misma petición.
-6. Un universo grande se publica en SQS y lo procesa un worker. DynamoDB guarda el estado y el resultado para que el cliente los consulte con el identificador de la solicitud.
-7. CloudWatch recoge logs y métricas. GitHub Actions corre las pruebas, publica la imagen en ECR y actualiza el servicio.
+1. El cliente envía el CSV.
+2. FastAPI lo almacena en S3.
+3. Se crea un `job_id` y se envía el trabajo a SQS.
+4. Un worker consume el trabajo y ejecuta Markowitz.
+5. El resultado se almacena en DynamoDB.
+6. El cliente consulta `GET /jobs/{job_id}` para recuperar el resultado.
 
-Decisiones:
-
-- **ECS Fargate** ejecuta el contenedor del MVP sin administrar servidores ni un plano de control. Para un solo servicio de cálculo es más simple de operar que un clúster Kubernetes.
-- **SQS** desacopla la recepción del cálculo largo y permite reintentos sin perder la petición.
-- **S3** guarda archivos grandes con cifrado y una regla de borrado. El MVP, de hecho, no necesita disco.
-- **Redis** evita repetir un mismo CSV y los mismos parámetros. La clave tiene que incluir la versión del algoritmo para no servir un resultado viejo.
-- **DynamoDB** guarda el estado de los trabajos asíncronos y el portafolio resultante, sin administrar un servidor de bases de datos.
-- **CloudWatch** concentra logs, la latencia de `/optimize-portfolio`, la tasa de `422` y el tiempo de SLSQP.
-- **IAM y Secrets Manager** evitan llaves dentro de la imagen. La tarea solo puede escribir en su prefijo de S3 y consumir su cola.
-- **GitHub Actions y ECR** son el camino desde el `pytest` de este repositorio hasta la imagen que corre en Fargate. El workflow `.github/workflows/test.yml` ya ejecuta las pruebas en cada push; el paso de publicar la imagen se agrega al salir de la cuenta de AWS.
-- **Next.js** es opcional. Sirve para que un cliente cargue el CSV y vea los pesos. El cálculo sigue viviendo solo en la API.
-
-**Por qué no Kubernetes al inicio.** EKS compensa cuando hay muchos servicios, políticas de despliegue propias y un equipo que ya lo opera. Aquí la unidad de despliegue es un contenedor stateless. Fargate cubre el escalado horizontal de la API y de los workers. EKS se reconsidera si aparecen varios servicios con necesidades distintas de red, afinidad o malla.
-
-Escalado: la API escala por CPU y por peticiones concurrentes. El worker escala por la profundidad de la cola. El solver es CPU-bound y stateless, así que dos tareas no comparten memoria. Los límites de 5 MB y de 500 activos del MVP se mantienen en el borde para que una petición no ocupe un worker indefinidamente.
-
-Seguridad y operación que pasan a ser obligatorias fuera del MVP: autenticación por cliente, cuotas, cifrado en tránsito y en reposo, análisis del archivo antes de parsearlo, identificador de solicitud, idempotencia de los trabajos, borrado automático de los CSV, versionado del algoritmo y auditoría de los pesos devueltos.
-
-El frontend comercial, si se construye, tendría sesión, carga de CSV, los dos parámetros, la tabla de pesos, el retorno y la volatilidad estimados, y el historial. Consumiría esta API y no reimplementaría el optimizador.
+Ese `GET` no existe en la API actual. El flujo sirve para que la API no mantenga una conexión HTTP abierta mientras corre una optimización pesada. El endpoint implementado sigue siendo `POST /optimize-portfolio`, que responde en la misma petición.
 
 ## Limitaciones
 
