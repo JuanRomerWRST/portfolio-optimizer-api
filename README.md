@@ -2,6 +2,8 @@
 
 API REST en Python que estima un portafolio óptimo a partir de retornos diarios. Esta entrega cubre las dos preguntas de la prueba: desarrollo del servicio y propuesta de arquitectura para producción.
 
+**URL:** https://portfolio-optimizer-api-ft56.onrender.com/
+
 ## Pregunta 1. Servicio de optimización
 
 ### Tecnologías
@@ -14,7 +16,6 @@ API REST en Python que estima un portafolio óptimo a partir de retornos diarios
 | SciPy (SLSQP) | Optimización con restricciones |
 | Pytest + HTTPX | Pruebas |
 | Docker | Contenedor |
-| Render | Despliegue propuesto |
 
 ### Modelo de optimización: Markowitz
 
@@ -174,16 +175,6 @@ Docker:
 docker build -t portfolio-optimizer .
 docker run --rm -p 8000:8000 portfolio-optimizer
 ```
-
-### Despliegue
-
-Se incluye configuración para desplegar el contenedor en Render.
-
-- **URL pública:** agregar cuando el despliegue esté realizado y verificado.
-- **Health check:** `/health`
-- **Documentación:** `/docs`
-
-El despliegue debe validarse con una solicitud real antes de marcarlo como disponible.
 
 ---
 
